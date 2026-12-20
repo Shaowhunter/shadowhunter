@@ -1,0 +1,78 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isMe(uid) { return signedIn() && request.auth.uid == uid; }
+    function d() { return request.resource.data; }
+    function okName(n) { return n is string && n.size() > 0 && n.size() <= 12 && n.matches('^[^<>]+$'); }
+    function okInt(v, lo, hi) { return v is int && v >= lo && v <= hi; }
+
+    // 닉네임 (본인만 쓰고 지우기)
+    match /users/{uid} {
+      allow read: if signedIn();
+      allow create, update: if isMe(uid) && d().keys().hasOnly(['name']) && okName(d().name);
+      allow delete: if isMe(uid);
+    }
+
+    // 게임 저장 (본인만 읽고 쓰고 지우기)
+    match /saves/{uid} {
+      allow read, delete: if isMe(uid);
+      allow create, update: if isMe(uid)
+        && d().keys().hasOnly(['data', 'lv', 'at'])
+        && d().data is string && d().data.size() < 800000;
+    }
+
+    // 랭킹·대전 (누구나 보기, 본인 기록만 쓰고 지우기)
+    match /ranks/{uid} {
+      allow read: if true;
+      allow create, update: if isMe(uid)
+        && d().keys().hasOnly(['name', 'lv', 'rb', 'score', 'floor', 'power', 'cls', 'ap', 'aw', 'al', 'ar', 'rec', 'at'])
+        && okName(d().name)
+        && okInt(d().lv, 1, 99)
+        && okInt(d().rb, 0, 100)
+        && okInt(d().score, 0, 10099)
+        && okInt(d().floor, 0, 9999)
+        && okInt(d().power, 0, 1000000000)
+        && (!('cls' in d()) || d().cls in ['as', 'ds'])
+        && (!('ap' in d()) || okInt(d().ap, 0, 100000))
+        && (!('aw' in d()) || okInt(d().aw, 0, 1000000))
+        && (!('al' in d()) || okInt(d().al, 0, 1000000))
+        && (!('ar' in d()) || (d().ar is map && d().ar.size() <= 20))
+        && (!('rec' in d()) || (d().rec is list && d().rec.size() <= 10));
+      allow delete: if isMe(uid);
+    }
+
+    // 거래소
+    match /market/{id} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && d().seller == request.auth.uid
+        && d().status == 'open'
+        && d().kind in ['pet', 'item']
+        && d().price is int
+        && d().price > 0
+        && d().price <= 100000000
+        && d().data is string
+        && d().data.size() < 20000
+        && d().title is string
+        && d().title.size() <= 80;
+      allow update: if signedIn() && (
+          // 구매: 판매 중 -> 팔림 (판매자 본인은 못 삼)
+          (resource.data.status == 'open'
+            && d().status == 'sold'
+            && resource.data.seller != request.auth.uid
+            && d().buyer == request.auth.uid
+            && d().diff(resource.data).affectedKeys().hasOnly(['status', 'buyer', 'buyerName', 'soldAt']))
+          ||
+          // 대금 수령: 팔림 -> 정산 완료 (판매자만)
+          (resource.data.status == 'sold'
+            && d().status == 'claimed'
+            && resource.data.seller == request.auth.uid
+            && d().diff(resource.data).affectedKeys().hasOnly(['status', 'claimedAt'])));
+      // 판매 취소(판매 중일 때)와 정산 끝난 기록 정리는 판매자만
+      allow delete: if signedIn()
+        && resource.data.seller == request.auth.uid
+        && (resource.data.status == 'open' || resource.data.status == 'claimed');
+    }
+  }
+}
